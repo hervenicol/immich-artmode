@@ -19,6 +19,12 @@ Once a day, as soon as the TV is in Art Mode, `immich-artmode.py`:
 
 The script does nothing while the TV is off or shows a programme. Art Mode commands sent while the TV shows a programme can switch it off.
 
+## Compatibility
+
+Tested on The Frame 2020 (QE75LS03T, Art API 2.03). Other models depend on [samsungtvws](https://github.com/xchwarze/samsung-tv-ws-api) support for their Art API version. Newer Frames use other Art API versions; samsungtvws handles API 0.97 uploads, untested here. Matte names and the favourites category can differ between models: see [`immich-artmode.env.example`](immich-artmode.env.example).
+
+Each upload logs the TV model and Art API version, for example `TV QE75LS03TAUXXC, Art API 2.03`. Reports for other models are welcome in the issues, with that line.
+
 ## Requirements
 
 - An Immich server, and an API key with the `memory.read`, `asset.read`, `asset.view` and `asset.download` permissions.

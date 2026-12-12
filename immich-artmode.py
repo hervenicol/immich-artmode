@@ -295,7 +295,8 @@ def main(force, dry_run):
         socket.create_connection((TV_HOST, 8002), timeout=3).close()
     except OSError:
         return
-    art = SamsungTVWS(host=TV_HOST, port=8002, name=TV_CLIENT_NAME, timeout=30).art()
+    tv = SamsungTVWS(host=TV_HOST, port=8002, name=TV_CLIENT_NAME, timeout=30)
+    art = tv.art()
     try:
         mode = art.get_artmode()
     except Exception as e:
@@ -307,6 +308,11 @@ def main(force, dry_run):
             log.info("TV is not in Art Mode, nothing uploaded")
         return
 
+    # TV model and Art API version, for compatibility reports
+    try:
+        log.info("TV %s, Art API %s", tv.rest_device_info()["device"]["modelName"], art.get_api_version())
+    except Exception as e:
+        log.info("TV model unknown (%s)", e)
     slides = pick_slides(today)
     log.info("%d slide(s) to upload", len(slides))
 
