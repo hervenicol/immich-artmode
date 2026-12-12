@@ -23,15 +23,34 @@ The script does nothing while the TV is off or shows a programme. Art Mode comma
 
 - An Immich server, and an API key with the `memory.read`, `asset.read`, `asset.view` and `asset.download` permissions.
 - A Samsung The Frame TV on the same network, with a fixed IP address.
-- Python 3.10 or later, on a machine that runs all the time (cron).
-- A TrueType font for the captions. The default is Lato (Debian/Ubuntu package `fonts-lato`).
+- Docker, or Python 3.10 or later, on a machine that runs all the time.
+- Without Docker: a TrueType font for the captions. The default is Lato (Debian/Ubuntu package `fonts-lato`).
 
-## Install
+## Install with Docker
+
+The image `ghcr.io/hervenicol/immich-artmode` runs on amd64 and arm64. It checks the TV every 5 minutes, and keeps its state in the `/data` volume.
+
+1. Copy [`compose.example.yaml`](compose.example.yaml) into your Immich `docker-compose.yml` as an extra service, or next to it as its own compose file.
+2. Copy [`immich-artmode.env.example`](immich-artmode.env.example) to `immich-artmode.env` next to the compose file, and set `IMMICH_API_KEY` and `TV_HOST`. Then `chmod 600 immich-artmode.env`.
+3. Set `TZ` to your time zone in the compose file: today's memories change at local midnight.
+4. Start it, with the TV in Art Mode, and accept the connection on the TV:
+   ```sh
+   docker compose up -d immich-artmode
+   docker compose logs -f immich-artmode
+   ```
+
+Settings come from environment variables in the container. To try it first:
+
+```sh
+docker compose run --rm immich-artmode --dry-run
+```
+
+## Install with cron
 
 ```sh
 git clone https://github.com/hervenicol/immich-artmode.git
 python3 -m venv ~/.local/share/immich-artmode/venv
-~/.local/share/immich-artmode/venv/bin/pip install samsungtvws pillow
+~/.local/share/immich-artmode/venv/bin/pip install -r immich-artmode/requirements.txt
 
 cp immich-artmode/immich-artmode.env.example ~/.config/immich-artmode.env
 chmod 600 ~/.config/immich-artmode.env
@@ -48,11 +67,9 @@ On the first connection, the TV asks to allow the device: accept it on the TV.
 
 ## Configuration
 
-All settings live in `~/.config/immich-artmode.env`. [`immich-artmode.env.example`](immich-artmode.env.example) lists each one, with its default and how to find its value: Immich URL and API key, TV address, matte, slideshow interval, number of slides, caption font, month names, home country, external library path.
+With cron, the settings live in `~/.config/immich-artmode.env`. With Docker, they live in the `immich-artmode.env` file next to the compose file. [`immich-artmode.env.example`](immich-artmode.env.example) lists each one, with its default and how to find its value: Immich URL and API key, TV address, matte, slideshow interval, number of slides, caption font, month names, home country, external library path.
 
 The file holds the Immich API key: keep it out of the repository (`.gitignore` excludes `*.env`) and readable by you only.
-
-## Schedule
 
 Add to your crontab (`crontab -e`):
 
@@ -60,13 +77,15 @@ Add to your crontab (`crontab -e`):
 */5 * * * * $HOME/.local/share/immich-artmode/venv/bin/python /path/to/immich-artmode/immich-artmode.py >> $HOME/.local/share/immich-artmode/immich-artmode.log 2>&1
 ```
 
+## How runs work
+
 Each run stops at the first check that fails, without logging:
 
 1. The state file already holds today's date.
 2. The TV doesn't accept a connection on port 8002 within 3 seconds.
 3. The TV isn't in Art Mode.
 
-Once the TV is in Art Mode, today's slides go up within 5 minutes.
+With a run every 5 minutes, today's slides go up within 5 minutes of the TV entering Art Mode.
 
 ## Usage
 
@@ -75,7 +94,10 @@ immich-artmode.py                 # upload today's slides, once a day
 immich-artmode.py --force         # upload again today; prints a message if the TV isn't in Art Mode
 immich-artmode.py --dry-run       # list what would be uploaded, without the TV
 immich-artmode.py --config FILE   # use another settings file
+immich-artmode.py --every 300     # check every 300 seconds, without exiting (the Docker default)
 ```
+
+Environment variables override the settings file. Without `--config`, a missing `~/.config/immich-artmode.env` is fine when the environment holds the required settings.
 
 Once today's upload is done, `--dry-run` needs `--force` too.
 

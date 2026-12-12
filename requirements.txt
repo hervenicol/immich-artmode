@@ -1,0 +1,2 @@
+pillow==13.0.0
+samsungtvws==3.0.7

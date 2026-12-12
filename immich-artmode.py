@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Shows today's Immich memories in the Art Mode of the Samsung The Frame TV.
 
-Run from cron every 5 minutes; the work is done once a day, as soon as the TV is in Art Mode.
+Run from cron every 5 minutes, or with --every 300 in a container; the work is done once a
+day, as soon as the TV is in Art Mode.
 Uploads up to MAX_PHOTOS images, marks them as favourites and rotates the favourites
 category every ROTATION_MINUTES. The previous day's uploads are deleted from the TV.
 Photos uploaded by hand are never touched.
@@ -13,7 +14,8 @@ of today's date in earlier years fill the rest.
 
 Config: ~/.config/immich-artmode.env, see immich-artmode.env.example.
 State:  STATE_FILE (date and content ids of the last upload).
-Usage:  immich-artmode.py [--config FILE] [--force] [--dry-run]
+Settings can also come from environment variables of the same names (Docker).
+Usage:  immich-artmode.py [--config FILE] [--force] [--dry-run] [--every SECONDS]
 """
 import argparse
 import io
@@ -22,6 +24,7 @@ import logging
 import os
 import random
 import re
+import signal
 import socket
 import sys
 import time
@@ -65,20 +68,27 @@ log = logging.getLogger("immich-artmode")
 warnings.filterwarnings("ignore", message="Unverified HTTPS request")
 
 
-def load_config(path):
-    """Settings from a KEY=VALUE file (# starts a comment line), as typed globals."""
+def load_config(path, required=True):
+    """Settings from a KEY=VALUE file (# starts a comment line), then from environment
+    variables of the same names, as typed globals. Without required, a missing file is
+    skipped: the environment can hold every setting (Docker)."""
     values = dict(SETTINGS)
-    with open(os.path.expanduser(path)) as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = (s.strip() for s in line.split("=", 1))
-                if key not in SETTINGS:
-                    sys.exit(f"{path}: unknown setting {key}")
-                values[key] = value.strip("\"'")
+    try:
+        with open(os.path.expanduser(path)) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, value = (s.strip() for s in line.split("=", 1))
+                    if key not in SETTINGS:
+                        sys.exit(f"{path}: unknown setting {key}")
+                    values[key] = value.strip("\"'")
+    except FileNotFoundError:
+        if required:
+            sys.exit(f"{path}: file not found")
+    values.update({k: os.environ[k] for k in SETTINGS if os.environ.get(k)})
     missing = [k for k, v in values.items() if not v and SETTINGS[k] is None]
     if missing:
-        sys.exit(f"{path}: missing {', '.join(missing)}")
+        sys.exit(f"missing {', '.join(missing)}: set them in {path} or in the environment")
     for key in ("MAX_PHOTOS", "ROTATION_MINUTES", "MIN_LONG_SIDE", "WEEK_DAYS"):
         values[key] = int(values[key])
     values["IMMICH_URL"] = values["IMMICH_URL"].rstrip("/") + "/api"
@@ -280,7 +290,7 @@ def main(force, dry_run):
             log.info("would upload %s (%d KB)", "+".join(s), len(slide(s)) // 1024)
         return
 
-    # Cheap check first, without logging: cron runs this every 5 minutes while the TV is off
+    # Cheap check first, without logging: this runs every 5 minutes while the TV is off
     try:
         socket.create_connection((TV_HOST, 8002), timeout=3).close()
     except OSError:
@@ -323,10 +333,25 @@ def main(force, dry_run):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shows today's Immich memories in the Art Mode of a Samsung The Frame TV.")
-    parser.add_argument("--config", default=CONFIG, help=f"settings file (default: {CONFIG})")
+    parser.add_argument("--config", help=f"settings file (default: {CONFIG}, optional when the environment holds the settings)")
     parser.add_argument("--force", action="store_true", help="upload again, even if done today")
     parser.add_argument("--dry-run", action="store_true", help="list what would be uploaded, without the TV")
+    parser.add_argument("--every", type=int, metavar="SECONDS", help="run again every SECONDS, without exiting (for containers)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%F %T")
-    globals().update(load_config(args.config))
-    main(args.force, args.dry_run)
+    # Settings become module globals: IMMICH_URL, TV_HOST, MAX_PHOTOS...
+    globals().update(load_config(args.config or CONFIG, required=bool(args.config)))
+    if not args.every:
+        main(args.force, args.dry_run)
+        sys.exit()
+    # docker stop sends SIGTERM: exit at once
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    log.info("checking every %d s", args.every)
+    force = args.force
+    while True:
+        try:
+            main(force, args.dry_run)
+        except Exception:
+            log.exception("run failed, retrying in %d s", args.every)
+        force = False
+        time.sleep(args.every)

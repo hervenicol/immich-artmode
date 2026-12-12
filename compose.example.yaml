@@ -1,0 +1,21 @@
+# Add this service to your Immich docker-compose.yml, or run it on its own.
+# Settings: see immich-artmode.env.example. Put them in a file next to this one
+# (immich-artmode.env, mode 600: it holds the Immich API key).
+services:
+  immich-artmode:
+    container_name: immich_artmode
+    image: ghcr.io/hervenicol/immich-artmode:latest
+    env_file:
+      - immich-artmode.env
+    environment:
+      # In the Immich compose project, the server is reachable by its service name.
+      # On its own, use the address you open in a browser.
+      IMMICH_URL: http://immich-server:2283
+      # Your time zone: memories change at local midnight
+      TZ: Europe/Paris
+    volumes:
+      - artmode-data:/data
+    restart: always
+
+volumes:
+  artmode-data:
