@@ -1,4 +1,4 @@
-#!/home/herve/.local/share/frame-art/venv/bin/python
+#!/home/herve/.local/share/immich-artmode/venv/bin/python
 """Shows today's Immich memories in the Art Mode of the Samsung The Frame TV.
 
 Run from cron every 5 minutes; the work is done once a day, as soon as the TV is in Art Mode.
@@ -11,9 +11,9 @@ Copies of the same photo are skipped. Photos under MIN_LONG_SIDE pixels come las
 When the memories give fewer than MAX_PHOTOS images, photos taken within WEEK_DAYS days
 of today's date in earlier years fill the rest.
 
-Config: ~/.config/frame-art.env (IMMICH_API_KEY=...).
-State:  ~/.local/share/frame-art/state.json (date and content ids of the last upload).
-Usage:  immich-frame.py [--force] [--dry-run]
+Config: ~/.config/immich-artmode.env (IMMICH_API_KEY=...).
+State:  ~/.local/share/immich-artmode/state.json (date and content ids of the last upload).
+Usage:  immich-artmode.py [--force] [--dry-run]
 """
 import io
 import json
@@ -40,8 +40,8 @@ MATTE = "shadowbox_black"
 PORTRAIT_MATTE = "shadowbox_polar"
 FAVOURITES = "MY-C0004"
 SIZE = (3840, 2160)
-STATE = os.path.expanduser("~/.local/share/frame-art/state.json")
-ENV = os.path.expanduser("~/.config/frame-art.env")
+STATE = os.path.expanduser("~/.local/share/immich-artmode/state.json")
+ENV = os.path.expanduser("~/.config/immich-artmode.env")
 MIN_LONG_SIDE = 1500
 WEEK_DAYS = 3
 FIRST_YEAR = 1970
@@ -52,7 +52,7 @@ MONTHS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet",
 # Folder names that say nothing about the photo: camera folders, "a_trier", dates only
 GENERIC_FOLDER = re.compile(r"(?i)^(dcim|\d{3}[a-z_]*|a[ _]trier|envoi mail|)$")
 
-log = logging.getLogger("immich-frame")
+log = logging.getLogger("immich-artmode")
 # The TV uses a self-signed certificate
 warnings.filterwarnings("ignore", message="Unverified HTTPS request")
 
