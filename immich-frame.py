@@ -8,6 +8,8 @@ Photos uploaded by hand are never touched.
 Each photo gets a caption in the bottom-right corner: month, year and place (Immich city,
 else the album folder name). Two portrait photos of the same memory share one image.
 Copies of the same photo are skipped. Photos under MIN_LONG_SIDE pixels come last.
+When the memories give fewer than MAX_PHOTOS images, photos taken within WEEK_DAYS days
+of today's date in earlier years fill the rest.
 
 Config: ~/.config/frame-art.env (IMMICH_API_KEY=...).
 State:  ~/.local/share/frame-art/state.json (date and content ids of the last upload).
@@ -17,12 +19,14 @@ import io
 import json
 import logging
 import os
+import random
 import re
 import socket
 import sys
+import time
 import urllib.request
 import warnings
-from datetime import date
+from datetime import date, timedelta
 from itertools import chain, zip_longest
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
@@ -39,6 +43,8 @@ SIZE = (3840, 2160)
 STATE = os.path.expanduser("~/.local/share/frame-art/state.json")
 ENV = os.path.expanduser("~/.config/frame-art.env")
 MIN_LONG_SIDE = 1500
+WEEK_DAYS = 3
+FIRST_YEAR = 1970
 FONT = "/usr/share/fonts/truetype/lato/Lato-Medium.ttf"
 PHOTOS_ROOT = "/mnt/photos/"
 MONTHS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet",
@@ -51,26 +57,58 @@ log = logging.getLogger("immich-frame")
 warnings.filterwarnings("ignore", message="Unverified HTTPS request")
 
 
-def immich(path, raw=False):
-    req = urllib.request.Request(IMMICH_URL + path, headers={"x-api-key": API_KEY})
+def immich(path, raw=False, body=None):
+    headers = {"x-api-key": API_KEY}
+    if body is not None:
+        body = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(IMMICH_URL + path, data=body, headers=headers)
     with urllib.request.urlopen(req, timeout=60) as resp:
         data = resp.read()
     return data if raw else json.loads(data)
 
 
+def same_week(today):
+    """Photos taken within WEEK_DAYS days of today's date in earlier years: one shuffled
+    list per year, newest year first. The shuffle changes every day."""
+    shuffle = random.Random(today.isoformat()).shuffle
+    groups = []
+    for year in range(today.year - 1, FIRST_YEAR - 1, -1):
+        try:
+            day = today.replace(year=year)
+        except ValueError:  # 29 February
+            day = today.replace(year=year, day=28)
+        query = {"type": "IMAGE", "size": 1000,
+                 "takenAfter": (day - timedelta(days=WEEK_DAYS)).isoformat() + "T00:00:00Z",
+                 "takenBefore": (day + timedelta(days=WEEK_DAYS + 1)).isoformat() + "T00:00:00Z"}
+        assets = immich("/search/metadata", body=query)["assets"]["items"]
+        if assets:
+            shuffle(assets)
+            groups.append(assets)
+    return groups
+
+
 def pick_slides(today):
-    """Up to MAX_PHOTOS slides from today's memories, taken in turn from each memory.
-    A slide is a tuple of asset ids: one photo, or two portrait photos of the same memory.
-    Skips copies of a photo already picked. Photos under MIN_LONG_SIDE pixels only fill
-    the slots left after all the larger ones."""
-    memories = immich(f"/memories?for={today}")
+    """Up to MAX_PHOTOS slides from today's memories, topped up with photos from the same
+    week in earlier years when the memories give fewer."""
     seen = set()
+    slides = slides_from([m["assets"] for m in immich(f"/memories?for={today.isoformat()}")], seen)
+    if len(slides) < MAX_PHOTOS:
+        slides += slides_from(same_week(today), seen)
+    return slides[:MAX_PHOTOS]
+
+
+def slides_from(groups, seen):
+    """Slides taken in turn from each group of assets (a memory, a year).
+    A slide is a tuple of asset ids: one photo, or two portrait photos of the same group.
+    Skips copies of a photo already in seen. Photos under MIN_LONG_SIDE pixels come after
+    all the larger ones."""
     result = []
     for small in (False, True):
-        per_memory = []
-        for m in memories:
+        per_group = []
+        for assets in groups:
             slides, waiting = [], None
-            for a in m["assets"]:
+            for a in assets:
                 # The same photo can be in the album folders and in the phone uploads
                 key = (a["originalFileName"].lower(), a["width"], a["height"], a["localDateTime"][:10])
                 if a["type"] != "IMAGE" or key in seen or (max(a["width"], a["height"]) < MIN_LONG_SIDE) != small:
@@ -84,9 +122,9 @@ def pick_slides(today):
                 else:
                     slides[waiting] += (a["id"],)
                     waiting = None
-            per_memory.append(slides)
-        result += [s for s in chain.from_iterable(zip_longest(*per_memory)) if s]
-    return result[:MAX_PHOTOS]
+            per_group.append(slides)
+        result += [s for s in chain.from_iterable(zip_longest(*per_group)) if s]
+    return result
 
 
 def folder_place(path):
@@ -178,12 +216,24 @@ def save_state(state):
     os.replace(STATE + ".tmp", STATE)
 
 
+def upload(art, jpeg):
+    """Uploads one image; on a failure (the TV sometimes times out), reconnects and tries
+    once more."""
+    try:
+        return art.upload(jpeg, file_type="JPEG", matte=MATTE, portrait_matte=PORTRAIT_MATTE)
+    except Exception as e:
+        log.info("upload failed (%s), retrying in 10 s", e)
+        art.close()
+        time.sleep(10)
+        return art.upload(jpeg, file_type="JPEG", matte=MATTE, portrait_matte=PORTRAIT_MATTE)
+
+
 def main():
     force = "--force" in sys.argv
     dry_run = "--dry-run" in sys.argv
-    today = date.today().isoformat()
+    today = date.today()
     state = load_state()
-    if state["date"] == today and not force:
+    if state["date"] == today.isoformat() and not force:
         return
     if dry_run:
         for s in pick_slides(today):
@@ -208,12 +258,12 @@ def main():
         return
 
     slides = pick_slides(today)
-    log.info("%d slide(s) from today's memories", len(slides))
+    log.info("%d slide(s) to upload", len(slides))
 
     uploaded = []
     old = state["content_ids"]
     for s in slides:
-        content_id = art.upload(slide(s), file_type="JPEG", matte=MATTE, portrait_matte=PORTRAIT_MATTE)
+        content_id = upload(art, slide(s))
         uploaded.append(content_id)
         # Recorded right away: if the run stops here, the next run deletes it
         save_state({"date": state["date"], "content_ids": old + uploaded})
@@ -224,7 +274,7 @@ def main():
     if old:
         art.delete_list(old)
         log.info("deleted %d photo(s) from the previous run", len(old))
-    save_state({"date": today, "content_ids": uploaded})
+    save_state({"date": today.isoformat(), "content_ids": uploaded})
 
     if uploaded:
         art.select_image(uploaded[0], category=FAVOURITES, show=False)
