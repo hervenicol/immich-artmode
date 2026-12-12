@@ -6,7 +6,8 @@ Uploads up to MAX_PHOTOS images, marks them as favourites and rotates the favour
 category every ROTATION_MINUTES. The previous day's uploads are deleted from the TV.
 Photos uploaded by hand are never touched.
 Each photo gets a caption in the bottom-right corner: month, year and place (Immich city,
-else the album folder name).
+else the album folder name). Two portrait photos of the same memory share one image.
+Copies of the same photo and photos under MIN_LONG_SIDE pixels are skipped.
 
 Config: ~/.config/frame-art.env (IMMICH_API_KEY=...).
 State:  ~/.local/share/frame-art/state.json (date and content ids of the last upload).
@@ -37,6 +38,7 @@ FAVOURITES = "MY-C0004"
 SIZE = (3840, 2160)
 STATE = os.path.expanduser("~/.local/share/frame-art/state.json")
 ENV = os.path.expanduser("~/.config/frame-art.env")
+MIN_LONG_SIDE = 1500
 FONT = "/usr/share/fonts/truetype/lato/Lato-Medium.ttf"
 PHOTOS_ROOT = "/mnt/photos/"
 MONTHS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet",
@@ -56,12 +58,30 @@ def immich(path, raw=False):
     return data if raw else json.loads(data)
 
 
-def pick_assets(today):
-    """Up to MAX_PHOTOS image ids from today's memories, taken in turn from each memory."""
-    memories = immich(f"/memories?for={today}")
-    per_memory = [[a["id"] for a in m["assets"] if a["type"] == "IMAGE"] for m in memories]
-    ids = [i for i in chain.from_iterable(zip_longest(*per_memory)) if i]
-    return list(dict.fromkeys(ids))[:MAX_PHOTOS]
+def pick_slides(today):
+    """Up to MAX_PHOTOS slides from today's memories, taken in turn from each memory.
+    A slide is a tuple of asset ids: one photo, or two portrait photos of the same memory.
+    Skips copies of a photo already picked and photos too small for the TV."""
+    seen = set()
+    per_memory = []
+    for m in immich(f"/memories?for={today}"):
+        slides, waiting = [], None
+        for a in m["assets"]:
+            # The same photo can be in the album folders and in the phone uploads
+            key = (a["originalFileName"].lower(), a["width"], a["height"], a["localDateTime"][:10])
+            if a["type"] != "IMAGE" or key in seen or max(a["width"], a["height"]) < MIN_LONG_SIDE:
+                continue
+            seen.add(key)
+            if a["height"] <= a["width"]:
+                slides.append((a["id"],))
+            elif waiting is None:
+                waiting = len(slides)
+                slides.append((a["id"],))
+            else:
+                slides[waiting] += (a["id"],)
+                waiting = None
+        per_memory.append(slides)
+    return [s for s in chain.from_iterable(zip_longest(*per_memory)) if s][:MAX_PHOTOS]
 
 
 def folder_place(path):
@@ -89,14 +109,14 @@ def caption(asset):
     return f"{text} · {place}" if place else text
 
 
-def draw_caption(img, text):
-    """White text with a soft shadow, in the bottom-right corner. Same size on screen
-    whatever the photo's shape: the TV scales each photo to fit 3840x2160."""
+def draw_caption(img, text, edge):
+    """White text with a soft shadow, in the bottom-right corner left of x=edge. Same size
+    on screen whatever the photo's shape: the TV scales each image to fit 3840x2160."""
     size = round(SIZE[1] / 45 / min(SIZE[0] / img.width, SIZE[1] / img.height))
     font = ImageFont.truetype(FONT, size)
     margin = size
     left, top, right, bottom = font.getbbox(text)
-    x, y = img.width - margin - right, img.height - margin - bottom
+    x, y = edge - margin - right, img.height - margin - bottom
     shadow = Image.new("L", img.size, 0)
     ImageDraw.Draw(shadow).text((x, y), text, font=font, fill=200)
     shadow = shadow.filter(ImageFilter.GaussianBlur(size / 6))
@@ -104,17 +124,36 @@ def draw_caption(img, text):
     ImageDraw.Draw(img).text((x, y), text, font=font, fill=(255, 255, 255))
 
 
-def photo(asset_id):
-    """JPEG bytes that fit in 4K, with EXIF rotation applied and a caption. Falls back to
-    the preview for originals Pillow can't read (HEIC, RAW)."""
+def load(asset_id):
+    """The photo with EXIF rotation applied. Falls back to the preview for originals
+    Pillow can't read (HEIC, RAW)."""
     try:
         img = Image.open(io.BytesIO(immich(f"/assets/{asset_id}/original", raw=True)))
         img.load()
     except Exception:
         img = Image.open(io.BytesIO(immich(f"/assets/{asset_id}/thumbnail?size=preview", raw=True)))
-    img = ImageOps.exif_transpose(img).convert("RGB")
-    img.thumbnail(SIZE, Image.LANCZOS)
-    draw_caption(img, caption(immich(f"/assets/{asset_id}")))
+    return ImageOps.exif_transpose(img).convert("RGB")
+
+
+def slide(asset_ids):
+    """JPEG bytes that fit in 4K: one photo, or two photos side by side on black at the
+    same height. Each photo gets its caption."""
+    imgs = [load(i) for i in asset_ids]
+    height = min(SIZE[1], *(i.height for i in imgs))
+    imgs = [i.resize((round(i.width * height / i.height), height), Image.LANCZOS) for i in imgs]
+    gap = height // 40 if len(imgs) > 1 else 0
+    img = Image.new("RGB", (sum(i.width for i in imgs) + gap * (len(imgs) - 1), height))
+    x, edges = 0, []
+    for i in imgs:
+        img.paste(i, (x, 0))
+        x += i.width
+        edges.append(x)
+        x += gap
+    scale = min(1, SIZE[0] / img.width, SIZE[1] / img.height)
+    if scale < 1:
+        img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
+    for asset_id, edge in zip(asset_ids, edges):
+        draw_caption(img, caption(immich(f"/assets/{asset_id}")), round(edge * scale))
     out = io.BytesIO()
     img.save(out, "JPEG", quality=90)
     return out.getvalue()
@@ -142,8 +181,8 @@ def main():
     if state["date"] == today and not force:
         return
     if dry_run:
-        for i in pick_assets(today):
-            log.info("would upload %s (%d KB)", i, len(photo(i)) // 1024)
+        for s in pick_slides(today):
+            log.info("would upload %s (%d KB)", "+".join(s), len(slide(s)) // 1024)
         return
 
     # Cheap check first, without logging: cron runs this every 5 minutes while the TV is off
@@ -163,13 +202,13 @@ def main():
             log.info("TV is not in Art Mode, nothing uploaded")
         return
 
-    ids = pick_assets(today)
-    log.info("%d photo(s) in today's memories", len(ids))
+    slides = pick_slides(today)
+    log.info("%d slide(s) from today's memories", len(slides))
 
     uploaded = []
     old = state["content_ids"]
-    for i in ids:
-        content_id = art.upload(photo(i), file_type="JPEG", matte=MATTE, portrait_matte=PORTRAIT_MATTE)
+    for s in slides:
+        content_id = art.upload(slide(s), file_type="JPEG", matte=MATTE, portrait_matte=PORTRAIT_MATTE)
         uploaded.append(content_id)
         # Recorded right away: if the run stops here, the next run deletes it
         save_state({"date": state["date"], "content_ids": old + uploaded})
