@@ -1,4 +1,4 @@
-#!/home/herve/.local/share/immich-artmode/venv/bin/python
+#!/usr/bin/env python3
 """Shows today's Immich memories in the Art Mode of the Samsung The Frame TV.
 
 Run from cron every 5 minutes; the work is done once a day, as soon as the TV is in Art Mode.
@@ -11,10 +11,11 @@ Copies of the same photo are skipped. Photos under MIN_LONG_SIDE pixels come las
 When the memories give fewer than MAX_PHOTOS images, photos taken within WEEK_DAYS days
 of today's date in earlier years fill the rest.
 
-Config: ~/.config/immich-artmode.env (IMMICH_API_KEY=...).
-State:  ~/.local/share/immich-artmode/state.json (date and content ids of the last upload).
-Usage:  immich-artmode.py [--force] [--dry-run]
+Config: ~/.config/immich-artmode.env, see immich-artmode.env.example.
+State:  STATE_FILE (date and content ids of the last upload).
+Usage:  immich-artmode.py [--config FILE] [--force] [--dry-run]
 """
+import argparse
 import io
 import json
 import logging
@@ -32,33 +33,67 @@ from itertools import chain, zip_longest
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from samsungtvws import SamsungTVWS
 
-TV_HOST = "192.168.0.248"
-IMMICH_URL = "http://127.0.0.1:2283/api"
-MAX_PHOTOS = 10
-ROTATION_MINUTES = 3
-MATTE = "shadowbox_black"
-PORTRAIT_MATTE = "shadowbox_polar"
-FAVOURITES = "MY-C0004"
-SIZE = (3840, 2160)
-STATE = os.path.expanduser("~/.local/share/immich-artmode/state.json")
-ENV = os.path.expanduser("~/.config/immich-artmode.env")
-MIN_LONG_SIDE = 1500
-WEEK_DAYS = 3
+CONFIG = "~/.config/immich-artmode.env"
+# Settings read from the config file, with their default. None: required.
+# immich-artmode.env.example explains each one.
+SETTINGS = {
+    "IMMICH_URL": None,
+    "IMMICH_API_KEY": None,
+    "TV_HOST": None,
+    "TV_CLIENT_NAME": "immich-artmode",
+    "TV_RESOLUTION": "3840x2160",
+    "MAX_PHOTOS": "10",
+    "ROTATION_MINUTES": "3",
+    "MATTE": "shadowbox_black",
+    "PORTRAIT_MATTE": "shadowbox_polar",
+    "FAVOURITES_CATEGORY": "MY-C0004",
+    "MIN_LONG_SIDE": "1500",
+    "WEEK_DAYS": "3",
+    "FONT": "/usr/share/fonts/truetype/lato/Lato-Medium.ttf",
+    "MONTHS": "January,February,March,April,May,June,July,August,September,October,November,December",
+    "HOME_COUNTRY": "",
+    "PHOTOS_ROOT": "",
+    "IGNORED_FOLDERS": "",
+    "STATE_FILE": "~/.local/share/immich-artmode/state.json",
+}
 FIRST_YEAR = 1970
-FONT = "/usr/share/fonts/truetype/lato/Lato-Medium.ttf"
-PHOTOS_ROOT = "/mnt/photos/"
-MONTHS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet",
-          "Août", "Septembre", "Octobre", "Novembre", "Décembre"]
-# Folder names that say nothing about the photo: camera folders, "a_trier", dates only
-GENERIC_FOLDER = re.compile(r"(?i)^(dcim|\d{3}[a-z_]*|a[ _]trier|envoi mail|)$")
+# Folder names that say nothing about the photo: camera folders (DCIM, 100NIKON), dates only
+GENERIC_FOLDER = re.compile(r"(?i)^(dcim|\d{3}[a-z_]*|)$")
 
 log = logging.getLogger("immich-artmode")
 # The TV uses a self-signed certificate
 warnings.filterwarnings("ignore", message="Unverified HTTPS request")
 
 
+def load_config(path):
+    """Settings from a KEY=VALUE file (# starts a comment line), as typed globals."""
+    values = dict(SETTINGS)
+    with open(os.path.expanduser(path)) as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = (s.strip() for s in line.split("=", 1))
+                if key not in SETTINGS:
+                    sys.exit(f"{path}: unknown setting {key}")
+                values[key] = value.strip("\"'")
+    missing = [k for k, v in values.items() if not v and SETTINGS[k] is None]
+    if missing:
+        sys.exit(f"{path}: missing {', '.join(missing)}")
+    for key in ("MAX_PHOTOS", "ROTATION_MINUTES", "MIN_LONG_SIDE", "WEEK_DAYS"):
+        values[key] = int(values[key])
+    values["IMMICH_URL"] = values["IMMICH_URL"].rstrip("/") + "/api"
+    values["SIZE"] = tuple(int(n) for n in values.pop("TV_RESOLUTION").split("x"))
+    values["MONTHS"] = [m.strip() for m in values["MONTHS"].split(",")]
+    if len(values["MONTHS"]) != 12:
+        sys.exit(f"{path}: MONTHS needs 12 names")
+    values["PHOTOS_ROOT"] = values["PHOTOS_ROOT"].rstrip("/") + "/" if values["PHOTOS_ROOT"] else ""
+    values["IGNORED_FOLDERS"] = {folder_key(n) for n in values["IGNORED_FOLDERS"].split(",") if n.strip()}
+    values["STATE_FILE"] = os.path.expanduser(values["STATE_FILE"])
+    return values
+
+
 def immich(path, raw=False, body=None):
-    headers = {"x-api-key": API_KEY}
+    headers = {"x-api-key": IMMICH_API_KEY}
     if body is not None:
         body = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
@@ -127,25 +162,31 @@ def slides_from(groups, seen):
     return result
 
 
+def folder_key(name):
+    """Folder name compared case-insensitively, with _ and spaces alike."""
+    return name.strip().lower().replace("_", " ")
+
+
 def folder_place(path):
-    """Album name from the folder, e.g. 2009/20091212_miataclub -> Miataclub.
-    None for photos uploaded from the phone (no album folder)."""
-    if not path.startswith(PHOTOS_ROOT):
+    """Album name from the folder, e.g. 2009/20090704_beach_party -> Beach party.
+    None for photos outside PHOTOS_ROOT (phone uploads)."""
+    if not PHOTOS_ROOT or not path.startswith(PHOTOS_ROOT):
         return None
     for folder in reversed(path[len(PHOTOS_ROOT):].split("/")[:-1]):
         # Drop a leading date (20091212_, 2002_09_05, 070715_) and the separators
         name = re.sub(r"^[\d_ -]*\d[_ -]*", "", folder).replace("_", " ").strip()
-        if not GENERIC_FOLDER.match(folder) and not GENERIC_FOLDER.match(name):
+        if not (GENERIC_FOLDER.match(folder) or GENERIC_FOLDER.match(name)
+                or folder_key(folder) in IGNORED_FOLDERS):
             return name[0].upper() + name[1:]
     return None
 
 
 def caption(asset):
-    """'Décembre 2009 · Place', or the date alone when no place is known."""
+    """'December 2009 · Place', or the date alone when no place is known."""
     year, month = int(asset["localDateTime"][:4]), int(asset["localDateTime"][5:7])
     exif = asset.get("exifInfo") or {}
     if exif.get("city"):
-        place = exif["city"] if exif.get("country") in (None, "France") else f"{exif['city']}, {exif['country']}"
+        place = exif["city"] if exif.get("country") in (None, HOME_COUNTRY) else f"{exif['city']}, {exif['country']}"
     else:
         place = folder_place(asset["originalPath"])
     text = f"{MONTHS[month - 1]} {year}"
@@ -154,7 +195,7 @@ def caption(asset):
 
 def draw_caption(img, text, edge):
     """White text with a soft shadow, in the bottom-right corner left of x=edge. Same size
-    on screen whatever the photo's shape: the TV scales each image to fit 3840x2160."""
+    on screen whatever the photo's shape: the TV scales each image to fit its screen."""
     size = round(SIZE[1] / 45 / min(SIZE[0] / img.width, SIZE[1] / img.height))
     font = ImageFont.truetype(FONT, size)
     margin = size
@@ -179,7 +220,7 @@ def load(asset_id):
 
 
 def slide(asset_ids):
-    """JPEG bytes that fit in 4K: one photo, or two photos side by side on black at the
+    """JPEG bytes that fit the TV screen: one photo, or two photos side by side on black at the
     same height. Each photo gets its caption."""
     imgs = [load(i) for i in asset_ids]
     height = min(SIZE[1], *(i.height for i in imgs))
@@ -204,16 +245,17 @@ def slide(asset_ids):
 
 def load_state():
     try:
-        with open(STATE) as f:
+        with open(STATE_FILE) as f:
             return json.load(f)
     except FileNotFoundError:
         return {"date": None, "content_ids": []}
 
 
 def save_state(state):
-    with open(STATE + ".tmp", "w") as f:
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    with open(STATE_FILE + ".tmp", "w") as f:
         json.dump(state, f)
-    os.replace(STATE + ".tmp", STATE)
+    os.replace(STATE_FILE + ".tmp", STATE_FILE)
 
 
 def upload(art, jpeg):
@@ -228,9 +270,7 @@ def upload(art, jpeg):
         return art.upload(jpeg, file_type="JPEG", matte=MATTE, portrait_matte=PORTRAIT_MATTE)
 
 
-def main():
-    force = "--force" in sys.argv
-    dry_run = "--dry-run" in sys.argv
+def main(force, dry_run):
     today = date.today()
     state = load_state()
     if state["date"] == today.isoformat() and not force:
@@ -245,7 +285,7 @@ def main():
         socket.create_connection((TV_HOST, 8002), timeout=3).close()
     except OSError:
         return
-    art = SamsungTVWS(host=TV_HOST, port=8002, name="rvsrv", timeout=30).art()
+    art = SamsungTVWS(host=TV_HOST, port=8002, name=TV_CLIENT_NAME, timeout=30).art()
     try:
         mode = art.get_artmode()
     except Exception as e:
@@ -277,12 +317,16 @@ def main():
     save_state({"date": today.isoformat(), "content_ids": uploaded})
 
     if uploaded:
-        art.select_image(uploaded[0], category=FAVOURITES, show=False)
-        art.set_auto_rotation_status(duration=ROTATION_MINUTES, type=True, category_id=FAVOURITES)
+        art.select_image(uploaded[0], category=FAVOURITES_CATEGORY, show=False)
+        art.set_auto_rotation_status(duration=ROTATION_MINUTES, type=True, category_id=FAVOURITES_CATEGORY)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Shows today's Immich memories in the Art Mode of a Samsung The Frame TV.")
+    parser.add_argument("--config", default=CONFIG, help=f"settings file (default: {CONFIG})")
+    parser.add_argument("--force", action="store_true", help="upload again, even if done today")
+    parser.add_argument("--dry-run", action="store_true", help="list what would be uploaded, without the TV")
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%F %T")
-    with open(ENV) as f:
-        API_KEY = dict(l.strip().split("=", 1) for l in f if "=" in l)["IMMICH_API_KEY"]
-    main()
+    globals().update(load_config(args.config))
+    main(args.force, args.dry_run)
