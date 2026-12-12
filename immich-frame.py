@@ -7,7 +7,7 @@ category every ROTATION_MINUTES. The previous day's uploads are deleted from the
 Photos uploaded by hand are never touched.
 Each photo gets a caption in the bottom-right corner: month, year and place (Immich city,
 else the album folder name). Two portrait photos of the same memory share one image.
-Copies of the same photo and photos under MIN_LONG_SIDE pixels are skipped.
+Copies of the same photo are skipped. Photos under MIN_LONG_SIDE pixels come last.
 
 Config: ~/.config/frame-art.env (IMMICH_API_KEY=...).
 State:  ~/.local/share/frame-art/state.json (date and content ids of the last upload).
@@ -61,27 +61,32 @@ def immich(path, raw=False):
 def pick_slides(today):
     """Up to MAX_PHOTOS slides from today's memories, taken in turn from each memory.
     A slide is a tuple of asset ids: one photo, or two portrait photos of the same memory.
-    Skips copies of a photo already picked and photos too small for the TV."""
+    Skips copies of a photo already picked. Photos under MIN_LONG_SIDE pixels only fill
+    the slots left after all the larger ones."""
+    memories = immich(f"/memories?for={today}")
     seen = set()
-    per_memory = []
-    for m in immich(f"/memories?for={today}"):
-        slides, waiting = [], None
-        for a in m["assets"]:
-            # The same photo can be in the album folders and in the phone uploads
-            key = (a["originalFileName"].lower(), a["width"], a["height"], a["localDateTime"][:10])
-            if a["type"] != "IMAGE" or key in seen or max(a["width"], a["height"]) < MIN_LONG_SIDE:
-                continue
-            seen.add(key)
-            if a["height"] <= a["width"]:
-                slides.append((a["id"],))
-            elif waiting is None:
-                waiting = len(slides)
-                slides.append((a["id"],))
-            else:
-                slides[waiting] += (a["id"],)
-                waiting = None
-        per_memory.append(slides)
-    return [s for s in chain.from_iterable(zip_longest(*per_memory)) if s][:MAX_PHOTOS]
+    result = []
+    for small in (False, True):
+        per_memory = []
+        for m in memories:
+            slides, waiting = [], None
+            for a in m["assets"]:
+                # The same photo can be in the album folders and in the phone uploads
+                key = (a["originalFileName"].lower(), a["width"], a["height"], a["localDateTime"][:10])
+                if a["type"] != "IMAGE" or key in seen or (max(a["width"], a["height"]) < MIN_LONG_SIDE) != small:
+                    continue
+                seen.add(key)
+                if a["height"] <= a["width"]:
+                    slides.append((a["id"],))
+                elif waiting is None:
+                    waiting = len(slides)
+                    slides.append((a["id"],))
+                else:
+                    slides[waiting] += (a["id"],)
+                    waiting = None
+            per_memory.append(slides)
+        result += [s for s in chain.from_iterable(zip_longest(*per_memory)) if s]
+    return result[:MAX_PHOTOS]
 
 
 def folder_place(path):
