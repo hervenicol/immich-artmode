@@ -1,7 +1,7 @@
 #!/home/herve/.local/share/frame-art/venv/bin/python
 """Shows today's Immich memories in the Art Mode of the Samsung The Frame TV.
 
-Run from cron every hour; the work is done once a day, as soon as the TV is reachable.
+Run from cron every 5 minutes; the work is done once a day, as soon as the TV is reachable.
 Uploads up to MAX_PHOTOS images, marks them as favourites and rotates the favourites
 category every ROTATION_MINUTES. The previous day's uploads are deleted from the TV.
 Photos uploaded by hand are never touched.
@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import socket
 import sys
 import urllib.request
 import warnings
@@ -140,6 +141,12 @@ def main():
     state = load_state()
     if state["date"] == today and not force:
         return
+    # Cheap check first, without logging: cron runs this every 5 minutes while the TV is off
+    if not dry_run:
+        try:
+            socket.create_connection((TV_HOST, 8002), timeout=3).close()
+        except OSError:
+            return
 
     ids = pick_assets(today)
     log.info("%d photo(s) in today's memories", len(ids))
