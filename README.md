@@ -60,3 +60,8 @@ Once today's upload is done, `--dry-run` needs `--force` too.
 - `upload failed (...), retrying in 10 s`: the TV timed out. The script reconnects and tries once more. If the retry fails too, the run stops; the next run deletes the partial upload and starts again.
 - Nothing uploaded for days: check that the TV goes to Art Mode when switched off, then run `immich-frame.py --force`.
 - If the TV shows a prompt to allow `rvsrv`, accept it.
+
+## Credits
+
+- [samsungtvws](https://github.com/xchwarze/samsung-tv-ws-api) (LGPL-3.0) talks to the TV: Art Mode, uploads, favourites, slideshow. [NickWaterton's fork](https://github.com/NickWaterton/samsung-tv-ws-api) documents Art Mode on Frame models from 2021 to 2024.
+- Similar projects found before writing this script: [ow/samsung-frame-art](https://github.com/ow/samsung-frame-art) (uploads a folder of images on a schedule) and the [Samsung The Frame Art Rotator gist](https://gist.github.com/djkrose/7e43543539aee5bd2d048270fb4d814d).
