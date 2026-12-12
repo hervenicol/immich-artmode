@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 # Default caption font (FONT setting), and time zones (TZ): "today" follows local time
 RUN apt-get update \
