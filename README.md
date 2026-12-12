@@ -77,10 +77,18 @@ With cron, the settings live in `~/.config/immich-artmode.env`. With Docker, the
 
 The file holds the Immich API key: keep it out of the repository (`.gitignore` excludes `*.env`) and readable by you only.
 
+## Schedule with cron
+
 Add to your crontab (`crontab -e`):
 
 ```
 */5 * * * * $HOME/.local/share/immich-artmode/venv/bin/python /path/to/immich-artmode/immich-artmode.py >> $HOME/.local/share/immich-artmode/immich-artmode.log 2>&1
+```
+
+After each `git pull`, update the venv to the versions in `requirements.txt`:
+
+```sh
+~/.local/share/immich-artmode/venv/bin/pip install -r /path/to/immich-artmode/requirements.txt
 ```
 
 ## How runs work
