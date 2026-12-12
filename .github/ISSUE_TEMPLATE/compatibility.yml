@@ -1,0 +1,42 @@
+name: TV compatibility report
+description: Report how immich-artmode works, or fails, on your Frame model.
+labels: [compatibility]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: TV model and year
+      description: From the TV's About screen or the box, for example QE55LS03BAUXXC (2022).
+    validations:
+      required: true
+  - type: input
+    id: log
+    attributes:
+      label: Log line
+      description: The "TV ..., Art API ..." line logged on each upload.
+      placeholder: TV QE75LS03TAUXXC, Art API 2.03
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install type
+      options: [Docker, cron]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: immich-artmode version
+      description: The image tag, or the git commit.
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options: [Works, Partly works, Fails]
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened
+      description: What works, what doesn't, and the log lines around the error. Remove your API key.
+      render: text

@@ -4,7 +4,7 @@
 services:
   immich-artmode:
     container_name: immich_artmode
-    image: ghcr.io/hervenicol/immich-artmode:latest
+    image: ghcr.io/hervenicol/immich-artmode:1
     env_file:
       - immich-artmode.env
     environment:

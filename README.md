@@ -34,7 +34,7 @@ Each upload logs the TV model and Art API version, for example `TV QE75LS03TAUXX
 
 ## Install with Docker
 
-The image `ghcr.io/hervenicol/immich-artmode` runs on amd64 and arm64. It checks the TV every 5 minutes, and keeps its state in the `/data` volume.
+The image `ghcr.io/hervenicol/immich-artmode` runs on amd64 and arm64. The `1` tag follows the latest 1.x release; `latest` follows the latest release. It checks the TV every 5 minutes, and keeps its state in the `/data` volume.
 
 1. Copy [`compose.example.yaml`](compose.example.yaml) into your Immich `docker-compose.yml` as an extra service, or next to it as its own compose file.
 2. Copy [`immich-artmode.env.example`](immich-artmode.env.example) to `immich-artmode.env` next to the compose file, and set `IMMICH_API_KEY` and `TV_HOST`. Then `chmod 600 immich-artmode.env`.
@@ -121,7 +121,9 @@ Once today's upload is done, `--dry-run` needs `--force` too.
 - Nothing uploaded for days: check that the TV goes to Art Mode when switched off, then run with `--force`.
 - `missing ...` or `unknown setting ...`: fix the settings file, comparing it with `immich-artmode.env.example`.
 
-## Credits
+## License and credits
+
+[MIT](LICENSE).
 
 - [samsungtvws](https://github.com/xchwarze/samsung-tv-ws-api) (LGPL-3.0) talks to the TV: Art Mode, uploads, favourites, slideshow. [NickWaterton's fork](https://github.com/NickWaterton/samsung-tv-ws-api) documents Art Mode on Frame models from 2021 to 2024.
 - Similar projects found before writing this script: [ow/samsung-frame-art](https://github.com/ow/samsung-frame-art) (uploads a folder of images on a schedule) and the [Samsung The Frame Art Rotator gist](https://gist.github.com/djkrose/7e43543539aee5bd2d048270fb4d814d).
