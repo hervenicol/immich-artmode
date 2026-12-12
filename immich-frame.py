@@ -5,6 +5,8 @@ Run from cron every hour; the work is done once a day, as soon as the TV is reac
 Uploads up to MAX_PHOTOS images, marks them as favourites and rotates the favourites
 category every ROTATION_MINUTES. The previous day's uploads are deleted from the TV.
 Photos uploaded by hand are never touched.
+Each photo gets a caption in the bottom-right corner: month, year and place (Immich city,
+else the album folder name).
 
 Config: ~/.config/frame-art.env (IMMICH_API_KEY=...).
 State:  ~/.local/share/frame-art/state.json (date and content ids of the last upload).
@@ -14,13 +16,14 @@ import io
 import json
 import logging
 import os
+import re
 import sys
 import urllib.request
 import warnings
 from datetime import date
 from itertools import chain, zip_longest
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from samsungtvws import SamsungTVWS
 
 TV_HOST = "192.168.0.248"
@@ -33,6 +36,12 @@ FAVOURITES = "MY-C0004"
 SIZE = (3840, 2160)
 STATE = os.path.expanduser("~/.local/share/frame-art/state.json")
 ENV = os.path.expanduser("~/.config/frame-art.env")
+FONT = "/usr/share/fonts/truetype/lato/Lato-Medium.ttf"
+PHOTOS_ROOT = "/mnt/photos/"
+MONTHS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet",
+          "Août", "Septembre", "Octobre", "Novembre", "Décembre"]
+# Folder names that say nothing about the photo: camera folders, "a_trier", dates only
+GENERIC_FOLDER = re.compile(r"(?i)^(dcim|\d{3}[a-z_]*|a[ _]trier|envoi mail|)$")
 
 log = logging.getLogger("immich-frame")
 # The TV uses a self-signed certificate
@@ -54,9 +63,49 @@ def pick_assets(today):
     return list(dict.fromkeys(ids))[:MAX_PHOTOS]
 
 
+def folder_place(path):
+    """Album name from the folder, e.g. 2009/20091212_miataclub -> Miataclub.
+    None for photos uploaded from the phone (no album folder)."""
+    if not path.startswith(PHOTOS_ROOT):
+        return None
+    for folder in reversed(path[len(PHOTOS_ROOT):].split("/")[:-1]):
+        # Drop a leading date (20091212_, 2002_09_05, 070715_) and the separators
+        name = re.sub(r"^[\d_ -]*\d[_ -]*", "", folder).replace("_", " ").strip()
+        if not GENERIC_FOLDER.match(folder) and not GENERIC_FOLDER.match(name):
+            return name[0].upper() + name[1:]
+    return None
+
+
+def caption(asset):
+    """'Décembre 2009 · Place', or the date alone when no place is known."""
+    year, month = int(asset["localDateTime"][:4]), int(asset["localDateTime"][5:7])
+    exif = asset.get("exifInfo") or {}
+    if exif.get("city"):
+        place = exif["city"] if exif.get("country") in (None, "France") else f"{exif['city']}, {exif['country']}"
+    else:
+        place = folder_place(asset["originalPath"])
+    text = f"{MONTHS[month - 1]} {year}"
+    return f"{text} · {place}" if place else text
+
+
+def draw_caption(img, text):
+    """White text with a soft shadow, in the bottom-right corner. Same size on screen
+    whatever the photo's shape: the TV scales each photo to fit 3840x2160."""
+    size = round(SIZE[1] / 45 / min(SIZE[0] / img.width, SIZE[1] / img.height))
+    font = ImageFont.truetype(FONT, size)
+    margin = size
+    left, top, right, bottom = font.getbbox(text)
+    x, y = img.width - margin - right, img.height - margin - bottom
+    shadow = Image.new("L", img.size, 0)
+    ImageDraw.Draw(shadow).text((x, y), text, font=font, fill=200)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(size / 6))
+    img.paste((0, 0, 0), mask=shadow)
+    ImageDraw.Draw(img).text((x, y), text, font=font, fill=(255, 255, 255))
+
+
 def photo(asset_id):
-    """JPEG bytes that fit in 4K, with EXIF rotation applied. Falls back to the preview
-    for originals Pillow can't read (HEIC, RAW)."""
+    """JPEG bytes that fit in 4K, with EXIF rotation applied and a caption. Falls back to
+    the preview for originals Pillow can't read (HEIC, RAW)."""
     try:
         img = Image.open(io.BytesIO(immich(f"/assets/{asset_id}/original", raw=True)))
         img.load()
@@ -64,6 +113,7 @@ def photo(asset_id):
         img = Image.open(io.BytesIO(immich(f"/assets/{asset_id}/thumbnail?size=preview", raw=True)))
     img = ImageOps.exif_transpose(img).convert("RGB")
     img.thumbnail(SIZE, Image.LANCZOS)
+    draw_caption(img, caption(immich(f"/assets/{asset_id}")))
     out = io.BytesIO()
     img.save(out, "JPEG", quality=90)
     return out.getvalue()
