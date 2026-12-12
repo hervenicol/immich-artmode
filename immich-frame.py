@@ -1,7 +1,7 @@
 #!/home/herve/.local/share/frame-art/venv/bin/python
 """Shows today's Immich memories in the Art Mode of the Samsung The Frame TV.
 
-Run from cron every 5 minutes; the work is done once a day, as soon as the TV is reachable.
+Run from cron every 5 minutes; the work is done once a day, as soon as the TV is in Art Mode.
 Uploads up to MAX_PHOTOS images, marks them as favourites and rotates the favourites
 category every ROTATION_MINUTES. The previous day's uploads are deleted from the TV.
 Photos uploaded by hand are never touched.
@@ -141,26 +141,30 @@ def main():
     state = load_state()
     if state["date"] == today and not force:
         return
-    # Cheap check first, without logging: cron runs this every 5 minutes while the TV is off
-    if not dry_run:
-        try:
-            socket.create_connection((TV_HOST, 8002), timeout=3).close()
-        except OSError:
-            return
-
-    ids = pick_assets(today)
-    log.info("%d photo(s) in today's memories", len(ids))
     if dry_run:
-        for i in ids:
+        for i in pick_assets(today):
             log.info("would upload %s (%d KB)", i, len(photo(i)) // 1024)
         return
 
+    # Cheap check first, without logging: cron runs this every 5 minutes while the TV is off
+    try:
+        socket.create_connection((TV_HOST, 8002), timeout=3).close()
+    except OSError:
+        return
     art = SamsungTVWS(host=TV_HOST, port=8002, name="rvsrv", timeout=30).art()
     try:
-        art.get_artmode()
+        mode = art.get_artmode()
     except Exception as e:
         log.info("TV not reachable (%s), retrying next run", e)
         return
+    # Art Mode commands while the TV shows a programme can switch it off: wait for Art Mode
+    if mode != "on":
+        if force:
+            log.info("TV is not in Art Mode, nothing uploaded")
+        return
+
+    ids = pick_assets(today)
+    log.info("%d photo(s) in today's memories", len(ids))
 
     uploaded = []
     old = state["content_ids"]
